@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Step through five real ShiftQueue journal entries from a controlled worker crash. Follow one job as its lease expires and a second worker takes over.">
+  <title>ShiftQueue · Worker crash replay</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./script.js" defer></script>
+</head>
+<body>
+  <header>
+    <nav class="wrap" aria-label="Project">
+      <a class="brand" href="https://github.com/rnva822-alt/shiftqueue">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <rect width="36" height="36" rx="9" fill="#c2f674"/>
+          <path d="M8 10h15l4 4H8zm0 6h17l4 4H8zm0 6h10l4 4H8z" fill="#15241c"/>
+        </svg>ShiftQueue
+      </a>
+      <span class="location">Incident replay</span>
+      <a class="doc" href="https://github.com/rnva822-alt/shiftqueue/blob/main/docs/architecture.md">Architecture<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg></a>
+      <a class="source" href="https://github.com/rnva822-alt/shiftqueue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>GitHub</a>
+    </nav>
+  </header>
+  <main class="wrap">
+    <section class="intro">
+      <p class="eyebrow"><span class="record"></span>Recorded crash drill <span class="dot">·</span> <time id="record-date">27 Dec 2026</time></p>
+      <h1>How a job survived a worker crash</h1>
+      <p>A local crash drill stopped <code>worker-b</code> with SIGKILL. Follow the five events PostgreSQL recorded as <code>worker-a</code> took over.</p>
+    </section>
+
+    <noscript>Enable JavaScript to step through the embedded recording.</noscript>
+    <section class="replay" aria-labelledby="job">
+      <div class="job-head">
+        <div class="identity">
+          <h2 id="job">Summarize dispatch latency</h2>
+          <span id="identity"></span>
+        </div>
+        <div class="run-status">
+          <span id="status"></span>
+          <span id="elapsed"></span>
+        </div>
+      </div>
+      <div class="chart" role="group" aria-label="Lease history drawn to scale, by worker">
+        <div class="axis-label">Elapsed</div>
+        <div class="ruler" aria-hidden="true"></div>
+        <span class="worker"><i class="b">B</i>worker-b</span>
+        <span class="worker"><i class="a">A</i>worker-a</span>
+        <div class="plot">
+          <div id="handoff" aria-hidden="true"></div>
+          <div id="cursor" aria-hidden="true"></div>
+          <div class="lane b">
+            <button class="bar" data-index="1" aria-label="Select the first claim by worker-b"></button>
+            <button class="marker" data-index="2" aria-label="Select the recorded lease expiry" title="Lease expiry recorded">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+            </button>
+            <span class="end-label">Lease expired</span>
+          </div>
+          <div class="lane a">
+            <button class="bar" data-index="3" aria-label="Select the second claim by worker-a"></button>
+            <button class="marker" data-index="4" aria-label="Select successful completion" title="Job succeeded">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="playback">
+        <button id="play" class="button primary">
+          <svg id="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>
+          <svg id="pause-icon" hidden viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+          <span>Replay</span>
+        </button>
+        <button class="button arrow" aria-label="Previous event" title="Previous event (left arrow)" id="previous">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 12H5m6-6-6 6 6 6"/></svg>
+        </button>
+        <button class="button arrow" aria-label="Next event" title="Next event (right arrow)" id="next">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h13m-6-6 6 6-6 6"/></svg>
+        </button>
+        <span id="step"></span>
+        <span class="play-hint"><span>Guided replay · </span>4 seconds per event</span>
+      </div>
+    </section>
+
+    <nav id="steps" aria-label="Select a recorded event"></nav>
+    <section id="analysis" aria-labelledby="event-title" aria-live="polite" aria-atomic="true">
+      <div>
+        <h2 id="event-title"></h2>
+        <p id="explanation"></p>
+      </div>
+      <dl id="facts">
+        <div><dt>Recorded UTC</dt><dd id="stamp"></dd></div>
+        <div><dt>Worker</dt><dd id="owner"></dd></div>
+        <div><dt>Fence</dt><dd id="fence"></dd></div>
+      </dl>
+    </section>
+
+    <section class="notes" aria-labelledby="notes-title">
+      <h2 id="notes-title">Reading the evidence</h2>
+      <div class="columns">
+        <article>
+          <h3>What the clock measures</h3>
+          <p>The bars span each claim and its closing event. The operator ran <code>docker compose kill -s SIGKILL worker-b</code> roughly two seconds into the attempt. The journal records lease expiry, so the exact kill time is unknown.</p>
+        </article>
+        <article>
+          <h3>Why fence 2 matters</h3>
+          <p>Each claim increments the fence. To save a result, a worker must own the current fence and an unexpired lease on a running job. Even a restarted worker with the same name cannot reuse fence 1.</p>
+        </article>
+        <article>
+          <h3>What the run leaves open</h3>
+          <p>The killed worker never submitted a late result. A <a href="https://github.com/rnva822-alt/shiftqueue/tree/main/cmd/exercise">separate exercise</a> tests stale completion. An external action such as sending an email still needs its own duplicate protection.</p>
+        </article>
+      </div>
+      <details>
+        <summary>Inspect the recorded job and event log <span>JSON</span></summary>
+        <div class="raw">
+          <p>Final job and five journal entries from the local API. This replay runs entirely in your browser.</p>
+          <pre id="json" tabindex="0"></pre>
+        </div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>
