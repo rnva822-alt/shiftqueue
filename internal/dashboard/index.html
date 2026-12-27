@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Monitor local ShiftQueue jobs, follow lease changes and inspect retry attempts.">
+  <title>ShiftQueue · Queue monitor</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4l13 8-13 8z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></symbol>
+    <symbol id="sync" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7L20 9m0-6v6h-6"/></symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16H3V5q0-2 2-2h10v1"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="all" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+    <symbol id="queued" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="running" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9m4 1 1 .5m3 3 .5 1"/><circle cx="12" cy="12" r="2"/></symbol>
+    <symbol id="succeeded" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="dead" viewBox="0 0 24 24"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8zM12 7v6m0 4v-.2"/></symbol>
+    <symbol id="tenant-icon" viewBox="0 0 24 24"><path d="M3 20h18M5 20V5h9v15m0-11h5v11M9 9h1m-1 4h1m-1 4h1"/></symbol>
+    <symbol id="replay" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 1.5 6M4 4v7h7"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1.5 7M4 4v6h6m2-3v5l3 2"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="container bar">
+      <div class="brand"><img alt="" src="/mark.svg" width="32" height="32">ShiftQueue</div>
+      <nav aria-label="Monitoring controls">
+        <div class="connection" id="connection"><span id="sync-text">Connecting</span></div>
+        <button class="icon" id="pause-poll" aria-label="Pause live updates" title="Pause live updates">
+          <svg aria-hidden="true"><use href="#pause"/></svg>
+        </button>
+        <button class="icon" id="refresh" aria-label="Refresh now" title="Refresh now">
+          <svg aria-hidden="true"><use href="#sync"/></svg>
+        </button>
+        <a class="api" href="/openapi.json" target="_blank" rel="noopener">API<svg aria-hidden="true"><use href="#link"/></svg></a>
+      </nav>
+    </div>
+  </header>
+  <main class="container">
+    <div class="heading">
+      <div>
+        <h1>Queue monitor</h1>
+        <p id="overview-note">Totals across all tenants</p>
+      </div>
+      <div class="actions">
+        <button class="button" id="sample" title="Enqueue nine real sample jobs across three tenants">
+          <svg aria-hidden="true"><use href="#play"/></svg><span>Run sample</span>
+        </button>
+        <button class="button primary" id="new-job">
+          <svg aria-hidden="true"><use href="#plus"/></svg>New job
+        </button>
+      </div>
+    </div>
+    <div id="sync-error" class="alert" role="alert" hidden></div>
+    <div id="action-error" class="alert" role="alert" hidden></div>
+
+    <section class="overview" aria-label="Global job totals. Select a state to filter recent jobs.">
+      <div id="totals"></div>
+      <svg id="distribution" viewBox="0 0 1000 5" preserveAspectRatio="none" aria-hidden="true"></svg>
+    </section>
+
+    <div class="workspace">
+      <section class="jobs" aria-labelledby="jobs-title">
+        <div class="list-head">
+          <h2 id="jobs-title">Recent jobs <span id="row-count">—</span></h2>
+          <div class="filters">
+            <label class="control search">
+              <svg aria-hidden="true"><use href="#search"/></svg>
+              <input type="search" id="query" placeholder="Find a job" aria-label="Search labels, IDs, keys or workers" autocomplete="off" maxlength="160">
+              <kbd>/</kbd>
+            </label>
+            <label class="control tenant">
+              <svg aria-hidden="true"><use href="#tenant-icon"/></svg>
+              <select id="tenant" aria-label="Filter by tenant">
+                <option value="">All tenants</option>
+                <option value="*">Enter tenant…</option>
+              </select>
+              <svg aria-hidden="true"><use href="#down"/></svg>
+            </label>
+          </div>
+        </div>
+        <div id="active-filters" hidden>
+          <span id="filter-description"></span>
+          <button id="reset" class="plain">Clear filters</button>
+        </div>
+        <div id="table-wrap" hidden>
+          <table>
+            <thead>
+              <tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Attempts</th><th scope="col">Created</th><th scope="col" aria-label="Inspect"></th></tr>
+            </thead>
+            <tbody id="job-rows"></tbody>
+          </table>
+        </div>
+        <div class="empty" id="list-empty">
+          <svg aria-hidden="true"><use href="#all"/></svg>
+          <h3>Loading jobs…</h3>
+          <p></p>
+        </div>
+        <p class="scope" id="scope" hidden></p>
+      </section>
+      <div id="dock">
+        <aside id="inspector" aria-label="Selected job">
+          <div class="inspector-heading">
+            <h2 id="details-title">Job details</h2>
+            <button class="icon close-details" aria-label="Close details"><svg aria-hidden="true"><use href="#close"/></svg></button>
+          </div>
+          <div id="detail-empty" class="empty">
+            <svg aria-hidden="true"><use href="#history"/></svg>
+            <h3>Inspect a job</h3>
+            <p>Choose a row to follow worker claims, retries and lease changes.</p>
+          </div>
+          <div id="selected-job" hidden>
+            <div class="job-title"><h3 id="detail-label"></h3><span id="detail-state"></span></div>
+            <div class="identifier">
+              <code id="detail-id"></code>
+              <button class="icon" id="copy-id" aria-label="Copy job ID" title="Copy job ID">
+                <svg aria-hidden="true"><use href="#copy"/></svg>
+              </button>
+            </div>
+            <dl class="metadata">
+              <div><dt>Tenant</dt><dd id="detail-tenant"></dd></div>
+              <div><dt>Worker</dt><dd id="detail-worker"></dd></div>
+              <div><dt>Attempt</dt><dd id="detail-attempt"></dd></div>
+              <div><dt title="Only the current lease owner can commit a result.">Fence</dt><dd id="detail-fence"></dd></div>
+            </dl>
+            <div class="lease" id="schedule" hidden><svg aria-hidden="true"><use href="#queued"/></svg><span></span></div>
+            <div id="last-error" hidden><b>Last error</b><p></p></div>
+            <div id="dead-actions" hidden>
+              <p>Replay resets attempts and keeps the fence. The payload stays the same.</p>
+              <p id="repeat-failure" hidden>This payload will exhaust its attempts again.</p>
+              <button id="replay-job" class="button"><svg aria-hidden="true"><use href="#replay"/></svg>Replay job</button>
+            </div>
+            <div id="detail-error" hidden role="alert"></div>
+            <details id="data">
+              <summary><svg aria-hidden="true"><use href="#code"/></svg>Payload &amp; result<svg aria-hidden="true"><use href="#down"/></svg></summary>
+              <div class="request-data">
+                <h4>Idempotency key</h4><code id="job-key"></code>
+                <h4>Payload</h4><pre id="payload"></pre>
+                <h4>Result</h4><pre id="result"></pre>
+              </div>
+            </details>
+            <div class="history-title"><h3>Event history</h3><span>UTC · latest first</span></div>
+            <ol id="events"></ol>
+            <p class="event-placeholder" id="event-placeholder">Loading events…</p>
+            <button class="button" id="use-template"><svg aria-hidden="true"><use href="#copy"/></svg>Use as template</button>
+          </div>
+        </aside>
+      </div>
+    </div>
+    <footer>
+      <span>ShiftQueue · Local console</span>
+      <span id="last-update">Waiting for the API</span>
+    </footer>
+  </main>
+  <dialog id="mobile-detail" aria-labelledby="details-title"></dialog>
+  <dialog id="new-dialog" aria-labelledby="new-title">
+    <form id="new-form">
+      <div class="modal-heading">
+        <h2 id="new-title">New job</h2>
+        <button type="button" class="icon dismiss" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <p>The demo worker simulates processing time and failures.</p>
+      <label>Job label<input name="label" maxlength="160" placeholder="Generate invoice" required></label>
+      <label>Tenant<input name="tenant" list="tenants" autocomplete="off" maxlength="64" pattern="[A-Za-z0-9_\-]+" title="Use letters, numbers, hyphens and underscores" required></label>
+      <label>Idempotency key<input name="key" autocomplete="off" maxlength="128" pattern="[A-Za-z0-9_\-]+" title="Use letters, numbers, hyphens and underscores" required></label>
+      <p class="hint">Reuse this key with the same input to retrieve the original job.</p>
+      <div class="numbers">
+        <label>Duration (ms)<input type="number" name="duration_ms" min="0" max="30000" required></label>
+        <label>Max attempts<input type="number" name="max_attempts" min="1" max="10" required></label>
+        <label>Fail first<input type="number" name="fail_until" min="0" max="10" required></label>
+      </div>
+      <p class="hint" id="attempt-note"></p>
+      <p role="alert" class="error" hidden></p>
+      <div class="form-actions">
+        <button type="button" class="button dismiss">Cancel</button>
+        <button type="submit" class="button primary">Enqueue job</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="tenant-dialog" aria-labelledby="tenant-title">
+    <form id="tenant-form">
+      <div class="modal-heading">
+        <h2 id="tenant-title">Find a tenant</h2>
+        <button type="button" class="icon dismiss" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <label>Exact tenant name<input name="tenant" list="tenants" maxlength="64" autocomplete="off" pattern="[A-Za-z0-9_\-]+" title="Use letters, numbers, hyphens and underscores" required></label>
+      <div class="form-actions">
+        <button type="button" class="button dismiss">Cancel</button>
+        <button type="submit" class="button primary">Apply filter</button>
+      </div>
+    </form>
+  </dialog>
+  <datalist id="tenants"></datalist>
+  <div role="status" id="notice" hidden></div>
+</body>
+</html>

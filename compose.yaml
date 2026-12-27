@@ -1,0 +1,57 @@
+x-service: &service
+  build: .
+  read_only: true
+  init: true
+  stop_grace_period: 40s
+  depends_on:
+    db:
+      condition: service_healthy
+
+# Local demo credentials. The database has no host port.
+x-db: &database
+  DATABASE_URL: postgres://demo:demo@db:5432/shiftqueue?sslmode=disable
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: shiftqueue
+    volumes:
+      - queue-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo -d shiftqueue"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    <<: *service
+    environment:
+      <<: *database
+      LISTEN_ADDR: 0.0.0.0:8090
+    ports:
+      - "127.0.0.1:${SHIFTQUEUE_PORT:-8090}:8090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/readyz"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+
+  worker-a:
+    <<: *service
+    command: ["worker"]
+    environment:
+      <<: *database
+      WORKER_ID: worker-a
+
+  worker-b:
+    <<: *service
+    command: ["worker"]
+    environment:
+      <<: *database
+      WORKER_ID: worker-b
+
+volumes:
+  queue-data:

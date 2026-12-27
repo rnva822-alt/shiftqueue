@@ -1,0 +1,225 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ShiftQueue API",
+    "version": "1.0.0",
+    "description": "Local job queue demo. No authentication. The tenant label controls scheduling, not access. Times are UTC. The API can create, inspect and replay jobs. Workers manage leases directly in PostgreSQL."
+  },
+  "servers": [{"url": "/"}],
+  "paths": {
+    "/api/jobs": {
+      "get": {
+        "operationId": "listJobs",
+        "summary": "List jobs, newest first",
+        "parameters": [
+          {"name": "tenant", "in": "query", "description": "Omit or leave empty for all tenants.", "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{0,64}$"}},
+          {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Current jobs in the requested window",
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["jobs"],
+              "properties": {"jobs": {"type": "array", "items": {"$ref": "#/components/schemas/Job"}}}
+            }}}
+          },
+          "400": {"$ref": "#/components/responses/Invalid"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      },
+      "post": {
+        "operationId": "enqueue",
+        "summary": "Enqueue a job or retrieve the existing job for this tenant and key",
+        "description": "Retry with the same tenant, key, payload and attempt budget. The request body may be at most 64 KiB, including a payload of at most 32 KiB.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/Input"},
+            "example": {"tenant": "north", "key": "invoice-42", "payload": {"label": "Invoice 42", "duration_ms": 2000, "fail_until": 1}, "max_attempts": 3}
+          }}
+        },
+        "responses": {
+          "200": {"$ref": "#/components/responses/Job"},
+          "201": {
+            "description": "New job",
+            "headers": {"Location": {"description": "Relative path to read the job", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}}
+          },
+          "400": {"$ref": "#/components/responses/Invalid"},
+          "409": {"description": "The key already refers to different input for this tenant.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/Unsupported"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/jobs/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/JobID"}],
+      "get": {
+        "operationId": "getJob",
+        "summary": "Read the latest state of one job",
+        "responses": {
+          "200": {"$ref": "#/components/responses/Job"},
+          "400": {"$ref": "#/components/responses/Invalid"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/jobs/{id}/events": {
+      "parameters": [{"$ref": "#/components/parameters/JobID"}],
+      "get": {
+        "operationId": "getEvents",
+        "summary": "Read a job's full event journal, oldest first",
+        "responses": {
+          "200": {
+            "description": "Events across all attempts, including manual replays",
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["events"],
+              "properties": {"events": {"type": "array", "items": {"$ref": "#/components/schemas/Event"}}}
+            }}}
+          },
+          "400": {"$ref": "#/components/responses/Invalid"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/jobs/{id}/replay": {
+      "parameters": [{"$ref": "#/components/parameters/JobID"}],
+      "post": {
+        "operationId": "replayDeadJob",
+        "summary": "Return a dead job to the queue",
+        "description": "Resets the attempt count and preserves the fencing token and history. Send an empty body or an empty JSON object.",
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "maxProperties": 0}}}},
+        "responses": {
+          "200": {"$ref": "#/components/responses/Job"},
+          "400": {"$ref": "#/components/responses/Invalid"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"description": "Only dead jobs can be replayed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/Unsupported"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/api/counts": {
+      "get": {
+        "operationId": "getCounts",
+        "summary": "Count all jobs by current state",
+        "responses": {
+          "200": {
+            "description": "A count for each state, including zeroes",
+            "content": {"application/json": {"schema": {
+              "type": "object",
+              "required": ["queued", "running", "succeeded", "dead"],
+              "properties": {
+                "queued": {"$ref": "#/components/schemas/Count"},
+                "running": {"$ref": "#/components/schemas/Count"},
+                "succeeded": {"$ref": "#/components/schemas/Count"},
+                "dead": {"$ref": "#/components/schemas/Count"}
+              }
+            }}}
+          },
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Check the HTTP process without querying PostgreSQL",
+        "responses": {"200": {"$ref": "#/components/responses/Status"}}
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "readiness",
+        "summary": "Check that the jobs table can be read within two seconds",
+        "description": "Reads at most one row. An empty queue is ready. This probe does not check worker activity or database write permissions.",
+        "responses": {"200": {"$ref": "#/components/responses/Status"}, "503": {"$ref": "#/components/responses/Unavailable"}}
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "summary": "Scrape Prometheus metrics",
+        "responses": {
+          "200": {
+            "description": "Text format 0.0.4. Each scrape counts all retained jobs. If that query fails or exceeds two seconds, shiftqueue_database_up is zero and job gauges are omitted. Enqueue and replay counters are local to this process.",
+            "content": {"text/plain": {"schema": {"type": "string"}}}
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openAPISpecification",
+        "summary": "Read this OpenAPI description",
+        "responses": {"200": {"description": "OpenAPI document", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "JobID": {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+    },
+    "schemas": {
+      "Input": {
+        "type": "object", "additionalProperties": false,
+        "required": ["tenant", "key", "payload"],
+        "properties": {
+          "tenant": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+          "key": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+          "payload": {"type": "object", "description": "A JSON object, at most 32768 bytes. The demo worker recognizes label, duration_ms and fail_until."},
+          "max_attempts": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3}
+        }
+      },
+      "Job": {
+        "type": "object",
+        "required": ["id","tenant","key","payload","state","attempt","max_attempts","fence","worker","lease_until","available_at","created_at","updated_at","last_error","result"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "tenant": {"type": "string"},
+          "key": {"type": "string"},
+          "payload": {"type": "object"},
+          "state": {"type": "string", "enum": ["queued", "running", "succeeded", "dead"]},
+          "attempt": {"type": "integer", "minimum": 0},
+          "max_attempts": {"type": "integer", "minimum": 1, "maximum": 10},
+          "fence": {"type": "integer", "format": "int64", "minimum": 0},
+          "worker": {"type": "string"},
+          "lease_until": {"type": ["string", "null"], "format": "date-time"},
+          "available_at": {"type": "string", "format": "date-time"},
+          "created_at": {"type": "string", "format": "date-time"},
+          "updated_at": {"type": "string", "format": "date-time"},
+          "last_error": {"type": "string"},
+          "result": {"description": "Worker output, or null while no result is available."}
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": ["id","job_id","kind","at","worker","fence","detail"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64"},
+          "job_id": {"type": "string", "format": "uuid"},
+          "kind": {"type": "string", "enum": ["enqueued","claimed","expired","failed","succeeded","dead","replayed"]},
+          "at": {"type": "string", "format": "date-time"},
+          "worker": {"type": "string"},
+          "fence": {"type": "integer", "format": "int64"},
+          "detail": {"type": "string"}
+        }
+      },
+      "Count": {"type": "integer", "format": "int64", "minimum": 0},
+      "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}}
+    },
+    "responses": {
+      "Job": {"description": "Current job", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}}},
+      "Status": {"description": "Probe passed", "content": {"application/json": {"schema": {"type": "object", "required": ["status"], "properties": {"status": {"type": "string", "enum": ["ok", "ready"]}}}}}},
+      "Invalid": {"description": "Invalid input", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "NotFound": {"description": "Job not found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Unsupported": {"description": "Expected application/json", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "TooLarge": {"description": "Request or payload exceeds the byte limit", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Unavailable": {"description": "Queue temporarily unavailable", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+    }
+  }
+}
