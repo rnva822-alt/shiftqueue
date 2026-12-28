@@ -380,3 +380,27 @@ func TestEnqueueForeignKeyLockDoesNotStopDispatch(t *testing.T) {
 		t.Fatalf("unrelated insert blocked dispatch: %+v", job)
 	}
 }
+
+func TestSnapshotDistinguishesBackoffFromStalledWork(t *testing.T) {
+	s, ctx := testStore(t)
+	enqueue(t, ctx, s, "shop", "lease", 3)
+	running := claim(t, ctx, s, "worker")
+	delayed := enqueue(t, ctx, s, "shop", "retry", 3)
+	_, err := s.pool.Exec(ctx, "UPDATE jobs SET available_at=now()+interval '1 hour' WHERE id=$1", delayed.ID)
+	requireError(t, err, nil)
+	m, err := s.Snapshot(ctx)
+	requireError(t, err, nil)
+	if m.States["queued"] != 1 || m.Due != 0 || m.OldestDueSeconds != 0 || m.Expired != 0 {
+		t.Fatalf("backoff counted as a stall: %+v", m)
+	}
+	_, err = s.pool.Exec(ctx, "UPDATE jobs SET lease_until=now()-interval '1 second' WHERE id=$1", running.ID)
+	requireError(t, err, nil)
+	due := enqueue(t, ctx, s, "shop", "ready", 3)
+	_, err = s.pool.Exec(ctx, "UPDATE jobs SET available_at=now()-interval '45 seconds' WHERE id=$1", due.ID)
+	requireError(t, err, nil)
+	m, err = s.Snapshot(ctx)
+	requireError(t, err, nil)
+	if m.Due != 1 || m.Expired != 1 || m.OldestDueSeconds < 45 || m.States["queued"] != 2 || m.States["running"] != 1 {
+		t.Fatalf("incorrect queue pressure: %+v", m)
+	}
+}

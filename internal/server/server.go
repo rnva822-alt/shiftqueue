@@ -29,6 +29,7 @@ type jobStore interface {
 	Replay(context.Context, string) (queue.Job, error)
 	Ready(context.Context) error
 	Counts(context.Context) (map[string]int64, error)
+	Snapshot(context.Context) (queue.Snapshot, error)
 }
 
 type server struct {

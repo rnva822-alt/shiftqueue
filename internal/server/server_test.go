@@ -57,6 +57,10 @@ func (s *fakeStore) Counts(ctx context.Context) (map[string]int64, error) {
 	return s.counts, s.dbError
 }
 
+func (s *fakeStore) Snapshot(ctx context.Context) (queue.Snapshot, error) {
+	return queue.Snapshot{States: s.counts, Due: 3, Expired: 1, OldestDueSeconds: 4.25}, s.dbError
+}
+
 func (s *fakeStore) Ready(ctx context.Context) error {
 	return s.dbError
 }
@@ -204,6 +208,7 @@ func TestProbesAndMetrics(t *testing.T) {
 	}
 	for _, metric := range []string{
 		"shiftqueue_database_up 1",
+		"shiftqueue_due_jobs 3", "shiftqueue_expired_leases 1", "shiftqueue_oldest_due_seconds 4.25",
 		`shiftqueue_jobs{state="succeeded"} 7`,
 		`shiftqueue_jobs{state="dead"} 0`,
 		`shiftqueue_enqueue_total{outcome="created"} 1`,
@@ -219,7 +224,8 @@ func TestProbesAndMetrics(t *testing.T) {
 	request(t, h, "GET", "/healthz", "", 200)
 	request(t, h, "GET", "/readyz", "", 503)
 	w = request(t, h, "GET", "/metrics", "", 200)
-	if !strings.Contains(w.Body.String(), "shiftqueue_database_up 0") || strings.Contains(w.Body.String(), "shiftqueue_jobs{") {
+	if !strings.Contains(w.Body.String(), "shiftqueue_database_up 0") || strings.Contains(w.Body.String(), "shiftqueue_jobs{") ||
+		strings.Contains(w.Body.String(), "shiftqueue_due_jobs") || strings.Contains(w.Body.String(), "shiftqueue_oldest_due_seconds") || strings.Contains(w.Body.String(), "shiftqueue_expired_leases") {
 		t.Fatal("database outage must not appear as a drained queue")
 	}
 }
@@ -258,10 +264,10 @@ func (s *deadlineStore) Ready(ctx context.Context) error {
 	return nil
 }
 
-func (s *deadlineStore) Counts(ctx context.Context) (map[string]int64, error) {
+func (s *deadlineStore) Snapshot(ctx context.Context) (queue.Snapshot, error) {
 	s.aggregated = true
 	s.deadline, _ = ctx.Deadline()
-	return nil, nil
+	return queue.Snapshot{}, nil
 }
 func TestProbeDeadline(t *testing.T) {
 	store := &deadlineStore{}

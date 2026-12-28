@@ -87,6 +87,22 @@ Watch for **Lease expired**, then a claim with a larger fence and a new owner. T
 
 Execution can repeat. The fence protects the queue's result row. If you add a handler that charges a card or sends a message, the receiver also needs an idempotency contract. [The design notes](docs/architecture.md) cover failure windows, fairness, lock ordering and where the design stops scaling.
 
+## Diagnose a stalled queue
+
+A high queued count can mean workers have stopped. It can also mean every job is waiting for its retry timer. Check the database snapshot before scaling out.
+
+```sh
+curl -s http://127.0.0.1:8090/metrics | grep -E '^shiftqueue_(database_up|due_jobs|oldest_due_seconds|expired_leases) '
+```
+
+| Signal | How to read it |
+| --- | --- |
+| `shiftqueue_due_jobs` | Scheduled time has arrived. Some jobs may still need a free tenant slot. |
+| `shiftqueue_oldest_due_seconds` | Time since the earliest due job became available. A rising age is a reason to check throughput and tenant limits. |
+| `shiftqueue_expired_leases` | These jobs still appear under running. A worker must poll before recovery can happen. |
+
+A [single query](internal/queue/read.go) reads the counts and ages at the same PostgreSQL timestamp. No job IDs or tenant names enter metric labels. When the database is unavailable, the API emits `shiftqueue_database_up 0` and omits the database gauges. Alert on that separately. A failed scrape tells you nothing about the length of the queue.
+
 ## Operate and test
 
 - [Readiness](http://127.0.0.1:8090/readyz) reads at most one row from the jobs table. `/healthz` only checks the process.

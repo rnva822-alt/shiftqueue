@@ -18,7 +18,7 @@ type counters struct {
 func (s *server) scrape(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	counts, err := s.store.Counts(ctx)
+	m, err := s.store.Snapshot(ctx)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	fmt.Fprintln(w, "# HELP shiftqueue_database_up Whether the API could read job counts.")
 	fmt.Fprintln(w, "# TYPE shiftqueue_database_up gauge")
@@ -30,8 +30,17 @@ func (s *server) scrape(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "# HELP shiftqueue_jobs Current database job counts by state.")
 		fmt.Fprintln(w, "# TYPE shiftqueue_jobs gauge")
 		for _, state := range jobStates {
-			fmt.Fprintf(w, "shiftqueue_jobs{state=%q} %d\n", state, counts[state])
+			fmt.Fprintf(w, "shiftqueue_jobs{state=%q} %d\n", state, m.States[state])
 		}
+		fmt.Fprintln(w, "# HELP shiftqueue_due_jobs Queued jobs past their scheduled time, including those waiting for a tenant slot.")
+		fmt.Fprintln(w, "# TYPE shiftqueue_due_jobs gauge")
+		fmt.Fprintf(w, "shiftqueue_due_jobs %d\n", m.Due)
+		fmt.Fprintln(w, "# HELP shiftqueue_oldest_due_seconds Seconds since the earliest due queued job became available, or zero when none are due.")
+		fmt.Fprintln(w, "# TYPE shiftqueue_oldest_due_seconds gauge")
+		fmt.Fprintf(w, "shiftqueue_oldest_due_seconds %g\n", m.OldestDueSeconds)
+		fmt.Fprintln(w, "# HELP shiftqueue_expired_leases Running jobs whose ownership has expired but which have not yet been recovered.")
+		fmt.Fprintln(w, "# TYPE shiftqueue_expired_leases gauge")
+		fmt.Fprintf(w, "shiftqueue_expired_leases %d\n", m.Expired)
 	}
 	fmt.Fprintln(w, "# HELP shiftqueue_enqueue_total Enqueue outcomes observed by this API process.")
 	fmt.Fprintln(w, "# TYPE shiftqueue_enqueue_total counter")

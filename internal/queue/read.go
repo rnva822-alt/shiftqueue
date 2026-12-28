@@ -91,20 +91,40 @@ func (s *Store) Events(ctx context.Context, id string) ([]Event, error) {
 	return events, nil
 }
 
-func (s *Store) Counts(ctx context.Context) (map[string]int64, error) {
-	rows, err := s.pool.Query(ctx, "SELECT state, count(*) FROM jobs GROUP BY state")
+// Snapshot separates scheduled work from runnable backlog without using
+// tenant or job identifiers as metric labels. Due jobs can still wait for a slot.
+type Snapshot struct {
+	States           map[string]int64
+	Due, Expired     int64
+	OldestDueSeconds float64
+}
+
+// Snapshot takes all measurements at one database clock instant and MVCC
+// snapshot. An expired lease stays in running until a worker recovers it.
+func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
+	var m Snapshot
+	var queued, running, succeeded, dead int64
+	err := s.pool.QueryRow(ctx, `
+        SELECT count(*) FILTER (WHERE state = 'queued'),
+               count(*) FILTER (WHERE state = 'running'),
+               count(*) FILTER (WHERE state = 'succeeded'),
+               count(*) FILTER (WHERE state = 'dead'),
+               count(*) FILTER (WHERE state = 'queued' AND available_at <= statement_timestamp()),
+               count(*) FILTER (WHERE state = 'running' AND lease_until <= statement_timestamp()),
+               COALESCE(EXTRACT(EPOCH FROM (statement_timestamp() -
+                   (min(available_at) FILTER (WHERE state = 'queued'
+                       AND available_at <= statement_timestamp())))), 0)::double precision
+        FROM jobs`).Scan(&queued, &running, &succeeded, &dead, &m.Due, &m.Expired, &m.OldestDueSeconds)
 	if err != nil {
-		return nil, err
+		return Snapshot{}, err
 	}
-	defer rows.Close()
-	counts := map[string]int64{"queued": 0, "running": 0, "succeeded": 0, "dead": 0}
-	for rows.Next() {
-		var state string
-		var count int64
-		if err := rows.Scan(&state, &count); err != nil {
-			return nil, err
-		}
-		counts[state] = count
+	m.States = map[string]int64{
+		"queued": queued, "running": running, "succeeded": succeeded, "dead": dead,
 	}
-	return counts, rows.Err()
+	return m, nil
+}
+
+func (s *Store) Counts(ctx context.Context) (map[string]int64, error) {
+	snapshot, err := s.Snapshot(ctx)
+	return snapshot.States, err
 }
